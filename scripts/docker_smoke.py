@@ -4,6 +4,7 @@ import json
 import os
 import secrets
 import subprocess
+import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -27,7 +28,7 @@ def main():
             "RELAYVAULT_API_KEY",
             "-e",
             "RELAYVAULT_WORKSPACES",
-            "relayvault-ci",
+            sys.argv[1] if len(sys.argv) > 1 else "relayvault-ci",
         ],
         env=env,
         text=True,

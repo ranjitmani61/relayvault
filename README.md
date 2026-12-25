@@ -6,36 +6,99 @@
 [![PyPI version](https://img.shields.io/pypi/v/relayvault.svg)](https://pypi.org/project/relayvault/)
 
 
-RelayVault stores redacted task checkpoints in a local SQLite WAL database and provides MCP, REST, and CLI interfaces for handing work between models. Detected secrets are replaced with stable workspace-specific tokens; their original values are encrypted in the local vault.
+**Resume a coding task in another assistant without handing it the original credentials.** Record the goal, the decision behind a change, the failing test and the next step. RelayVault keeps that checkpoint in local SQLite, replaces detected values with stable workspace tokens and lets a trusted operator restore them later.
 
-```text
- [Model A: Claude / GPT]
-             |
-          (commit)
-             v
- [RelayVault Redaction Engine] ----(Fernet AES ciphertext)----> [Local SQLite secret_vault]
-             |                                                  [master.key (0600)]
-             |  Scrubbed <RV_VAULT:...> DAG state
-             v
- [Model B: DeepSeek / Kimi / Gemini / Grok]
-             |
-             |  Code with <RV_VAULT:...> intact
-             v
- [Local CLI: relayvault rehydrate-file]
+**Local evaluation only.** Use synthetic inputs first. For real work, omit sensitive prose, unsupported formats and values split across files or fields. The default policy can export them unchanged. Use `RELAYVAULT_REDACTION_POLICY=review` on every process, including servers, before writing. Unknown content can still be readable in local storage and backups. Withhold approval on doubt. Check the [supported forms](docs/DETECTION.md#rc3-disclosure-contract).
+
+**Protect the first request.** Run file preprocessing locally before sharing anything with an assistant. Inspect the result. Detection misses some secrets. Anything already in a prompt, transcript or accessible workspace may have reached a provider. An agent with your shell or vault files can recover the originals. [Read the security model](docs/SECURITY.md) before using sensitive data.
+
+[Three-client demo](docs/DEMO.md) · [API and client matrix](docs/INTERFACES.md) · [Detection results](docs/DETECTION.md) · [Recovery](docs/RECOVERY.md) · [Engineering review](docs/REVIEW.md) · [Release guide](docs/RELEASE.md)
+
+## Try the release candidate offline
+
+This checkout targets **0.3.0rc3**. The [published 0.2.0 package](https://pypi.org/project/relayvault/0.2.0/) and registry entry predate guarded commits, compact checkout and the new local checkpoint commands. Existing 0.2.0 homes retain the v2 storage format. For 0.1.0, use the [copy migration](docs/RECOVERY.md). Back up before switching.
+
+Use a trusted macOS or Linux shell with Git and Python 3.11 or 3.12. Replace `python3.12` with `python3.11` when needed. Choose a fresh environment outside the repository. Installation downloads packages. The demo itself needs no model, API key or network.
+
+```sh
+python3.12 -m venv "$HOME/.venvs/relayvault-rc"
+. "$HOME/.venvs/relayvault-rc/bin/activate"
+python -m pip install --require-hashes -r requirements-dev.lock
+python -m pip install --no-deps --no-build-isolation -e .
+relayvault --version
+relayvault runtime-check --require-concurrent-wal
+python -I scripts/continuity_demo.py
 ```
 
-The boundary protects the **outgoing redacted handoff** to Model B, not plaintext already sent to Model A before a commit. To avoid sending secrets to either model, run `dehydrate-file` locally before supplying text to a model, and review the resulting text. Detection is heuristic and cannot guarantee that all sensitive data is removed.
+The demo creates a disposable Git project. It masks a local fixture, withholds each checkpoint until approval, resumes a failed test through REST after the MCP producer exits, rejects stale Git and checkpoint revisions, and checks exact recovery. The three roles are scripted. [See the checks and expected output](docs/DEMO.md).
 
-## Install and quickstart
+**Sensitive handoffs require a trusted operator.** Enable `RELAYVAULT_REDACTION_POLICY=review` on all clients and the server before writing. Withhold unfamiliar or ambiguous content. Keep original files, review output, approved digests and recovered values outside agent access. File conversions now refuse `--in-place` because digest comparison cannot prevent an editor racing the final rename. Use `--output NEW` in a private directory. Redirecting stdout to an existing path can still truncate it.
 
-Python 3.11 or later is required. RelayVault **0.2.0** is available on [PyPI](https://pypi.org/project/relayvault/0.2.0/). Existing vaults require the explicit [v2 migration](docs/SECURITY.md#legacy-migration). For a clean installation:
+## Your first checkpoint
+
+Read the entire example before running it. This block approves a fixed synthetic example automatically. For other tasks, stop after inspection and review the exact masked content and instructions before approving. Run this from the activated environment. The example creates a disposable private directory and prints its path. Keep it until you finish inspecting the handoff.
+
+```sh
+(
+  set -eu
+  umask 077
+  demo="$(mktemp -d)"
+  echo "$demo"
+  export RELAYVAULT_HOME="$demo/vault"
+  unset RELAYVAULT_SALT RELAYVAULT_DETECTORS_FILE
+  export RELAYVAULT_REDACTION_POLICY=review
+  cat > "$demo/task.json" <<'JSON'
+{
+  "workspace_id": "orders",
+  "source_model": "local-investigator",
+  "objective": "Retry a timeout once without repeating invalid requests",
+  "locked_decisions": ["Do not retry validation errors"],
+  "failed_approaches": ["Catching Exception also retries bad input"],
+  "context": {
+    "checks": ["python -m unittest failed test_bad_request"],
+    "constraints": ["Keep fetch(read) unchanged"],
+    "approvals": ["Ask the maintainer before deploying"]
+  },
+  "artifacts": {"settings.env": "CONTACT=ops@example.org"},
+  "next_steps": ["Catch TimeoutError and run the test suite"],
+  "expected_head": "absent"
+}
+JSON
+  relayvault commit --file "$demo/task.json" > "$demo/receipt"
+  hash="$(python -c 'import json,sys; print(json.load(sys.stdin)["commit_hash"])' < "$demo/receipt")"
+  relayvault inspect-checkpoint --workspace orders --commit "$hash"
+  # For this fixed synthetic example only. Stop on any unexpected content.
+  relayvault approve-checkpoint --workspace orders --commit "$hash" --reviewed
+  relayvault checkout --workspace orders --target-model receiver --compact --expect-head "$hash"
+  relayvault log --workspace orders
+  relayvault verify-vault
+)
+```
+
+Find the placeholder under `artifacts` and the test result under `context.checks`. For the next write, use the full `commit_hash` you read as `expected_head`. On conflict, check out again and reconcile or fork. Use a fresh workspace for each unrelated task. The source JSON remains on disk and must be protected.
+
+## Resume the intended revision
+
+Include one `git:<full lowercase revision>` in `context.evidence`. Record the observed failure in `context.checks` and preserve unresolved decisions. Retain the acknowledged checkpoint hash independently. In a trusted, clean project checkout with that hash in `RECEIPT`, run
+
+```sh
+(
+  set -eu
+  changes="$(git status --porcelain)"
+  test -z "$changes"
+  rev="$(git rev-parse --verify HEAD)"
+  relayvault checkout --workspace orders --compact --expect-head "${RECEIPT:?missing receipt}" --expect-repo "$rev"
+)
+```
+
+These comparisons catch a different head or mismatched Git evidence. They do not authenticate the producer's assertions, detect ignored files or freeze concurrent edits. Check the project identity and rerun acceptance tests in isolation. For unfinished local changes record a reviewed patch or a separate worktree snapshot. Never include a raw unreviewed diff.
+
+## REST quickstart
+
+For the published version, install `python -m pip install "relayvault==0.2.0"` in a separate environment. The REST example works with either version. Run in a private shell and keep credentials out of prompts and shell tracing. Prefer a private auth file for a long-running broker.
 
 ```bash
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install "relayvault==0.2.0"
-
-# Choose a long random value; keep it outside source control.
+export RELAYVAULT_HOME="$(mktemp -d)"
 export RELAYVAULT_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 export RELAYVAULT_WORKSPACES='{"example":["read","write"]}'
 relayvault serve-api --host 127.0.0.1 --port 8000
@@ -66,15 +129,26 @@ python -m pip install --no-deps --no-build-isolation -e .
 
 These examples run the server locally over stdio. By default the available tools are `relayvault_commit_checkpoint`, `relayvault_checkout_handoff`, and `relayvault_list_history`; agent rehydration is disabled. The CLI and REST examples below do not require an MCP client.
 
-### Quick setup with `uvx` (Claude Code)
+### Codex CLI
+
+Run from the candidate's activated environment. Use a trusted home outside the working tree. These commands register a persistent local server. Choose a distinct name if you already have one.
+
+```sh
+codex mcp add relayvault --env "RELAYVAULT_HOME=$HOME/.relayvault" -- "$(command -v relayvault-mcp)"
+codex mcp get relayvault
+```
+
+See the [Codex MCP guide](https://developers.openai.com/codex/mcp/) and [integration evidence](docs/INTERFACES.md). Check the server's advertised arguments before relying on a guarded commit.
+
+### Quick setup with `uvx` (Claude Code, public 0.2.0)
 
 If [uv](https://docs.astral.sh/uv/) (which provides `uvx`) and Claude Code are already installed, connect the published PyPI package without creating a project virtual environment. On macOS or Linux, first ensure the shared vault directory is owner-only:
 
 ```bash
 mkdir -p "$HOME/.relayvault"
 chmod 700 "$HOME/.relayvault"
-claude mcp add --transport stdio \
-  --env "RELAYVAULT_HOME=$HOME/.relayvault" \
+claude mcp add --env "RELAYVAULT_HOME=$HOME/.relayvault" \
+  --transport stdio \
   relayvault -- uvx --from relayvault==0.2.0 relayvault serve-mcp
 claude mcp get relayvault
 ```
@@ -86,8 +160,8 @@ claude mcp get relayvault
 From the directory containing your `.venv`, use an absolute executable path so the server does not depend on the client's PATH. Set a shared vault home explicitly:
 
 ```bash
-claude mcp add --transport stdio \
-  --env "RELAYVAULT_HOME=$HOME/.relayvault" \
+claude mcp add --env "RELAYVAULT_HOME=$HOME/.relayvault" \
+  --transport stdio \
   relayvault -- "$PWD/.venv/bin/relayvault-mcp"
 claude mcp get relayvault
 ```
@@ -96,7 +170,7 @@ See the [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp) for
 
 ### Claude Desktop
 
-Add this entry to `~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%\Claude\claude_desktop_config.json` on Windows, or `~/.config/Claude/claude_desktop_config.json` on Linux. Replace both example paths with **absolute paths** on your machine; on Windows use the virtual environment's `Scripts\\relayvault-mcp.exe` and escaped JSON backslashes. Merge the entry with any existing `mcpServers`, then fully restart Claude Desktop.
+On macOS open the local server configuration file in Claude Desktop settings. Replace both example paths with **absolute paths** on your machine. Merge the entry with any existing `mcpServers`, then fully restart Claude Desktop.
 
 ```json
 {
@@ -252,7 +326,8 @@ The default `block-uncertain` policy rejects unclassified high-entropy credentia
 ```bash
 export RELAYVAULT_REDACTION_POLICY=review
 relayvault preview-file --workspace example --file config.py
-relayvault dehydrate-file --workspace example --file config.py --in-place --reviewed
+private="$(mktemp -d)"
+relayvault dehydrate-file --workspace example --file config.py --output "$private/config.masked" --reviewed
 # After an MCP/REST commit, use the returned commit hash:
 relayvault inspect-checkpoint --workspace example --commit COMMIT_HASH
 relayvault approve-checkpoint --workspace example --commit COMMIT_HASH --reviewed
@@ -267,18 +342,20 @@ Review the actual output for unstructured PII and unexpected credentials before 
 | `serve-mcp [--transport stdio\|sse\|streamable-http] [--port 8090] [--allow-agent-rehydrate]` | MCP; stdio default. HTTP requires bearer keys and workspace grants. Plaintext opt-in is stdio-only. |
 | `serve-api [--host 127.0.0.1] [--port 8000]` | REST; requires bearer keys and workspace grants. |
 | `preview-file --workspace ID --file PATH` | Display detected spans as preview markers and an uncertainty count without vaulting the file. |
-| `dehydrate-file --workspace ID --file PATH [--in-place] [--reviewed]` | Vault detected values; review policy requires explicit local review. |
-| `rehydrate-file --workspace ID --file PATH [--in-place] [--allow-partial]` | Restore tokens; unresolved/malformed tokens fail by default. |
-| `log --workspace ID [--branch BRANCH]` | Integrity-checked, redacted history. |
+| `dehydrate-file --workspace ID --file PATH [--output NEW] [--expect-sha256 HEX] [--reviewed]` | Vault detected values; review policy requires explicit local review. |
+| `rehydrate-file --workspace ID --file PATH [--output NEW] [--allow-partial] [--expect-sha256 HEX]` | Restore tokens; unresolved/malformed tokens fail by default. |
+| `commit --file TASK.json` | Read a local checkpoint request using the [REST schema](docs/INTERFACES.md). |
+| `checkout --workspace ID [--branch BRANCH] [--commit HASH or --expect-head HASH] [--expect-repo REV] [--target-model ID] [--compact]` | Return verified state. Compact omits the duplicate prompt and ancestry list. |
+| `log --workspace ID [--branch BRANCH] [--limit N]` | Integrity-checked, redacted history. |
 | `inspect-checkpoint --workspace ID --commit HASH` | Trusted local preview of a pending checkpoint. |
 | `approve-checkpoint --workspace ID --commit HASH --reviewed` | Approve that exact reviewed checkpoint for export. |
-| `verify-vault` | Verify every record, checkpoint, head and lineage. |
+| `verify-vault [--workspace ID --contains HASH [--branch BRANCH]]` | Verify the vault and optionally require an externally remembered revision in this branch. |
 | `backup --destination NEW_DIR` | Consistent SQLite snapshot with key and salt configuration. |
 | `restore --source BACKUP_DIR --destination NEW_DIR` | Verify and restore into a new home. |
 | `rotate-key --destination NEW_DIR` | Reencrypt into a new home; preserve tokens and checkpoint IDs. |
 | `migrate-vault --destination NEW_DIR` | Explicit legacy migration; preserve old token recovery and require local checkpoint reviews. |
 
-Prefix commands with `relayvault`. File commands support UTF-8 and preserve original bytes/line endings on successful round trips. Atomic in-place rehydration writes a 0600 plaintext file. `relayvault-mcp` is the stdio entry point. Stop clients before maintenance/cutover and update their `RELAYVAULT_HOME` together; maintenance commands never overwrite the source or an existing destination.
+Prefix commands with `relayvault`. `--expect-sha256` checks the exact masked input against an independently trusted lowercase digest before restoring. File commands support UTF-8 and preserve original bytes/line endings on successful round trips. Linux and macOS `--output` creates a new 0600 file in a private directory. See the [recovery drill](docs/RECOVERY.md). `relayvault-mcp` is the stdio entry point. Stop clients before maintenance/cutover and update their `RELAYVAULT_HOME` together; maintenance commands never overwrite the source or an existing destination.
 
 ## Security model & limitations
 
@@ -294,7 +371,8 @@ Read the full [security model, migration and recovery guide](docs/SECURITY.md) b
 ## Verify and measure
 
 ```bash
-pytest -v
+python -m pytest -v -m "not live"
+python -I scripts/continuity_demo.py
 python demo_multi_model.py
 python scripts/redaction_report.py
 ruff check .
@@ -303,17 +381,14 @@ pip-audit --require-hashes -r requirements.lock
 python -m build
 ```
 
-The default demo runs an actual MCP stdio producer, REST consumer and separate-key restoration with synthetic data in a temporary vault. It calls no external model. CI checks Python 3.11/3.12 on Ubuntu/macOS, lint, corpus, demo, wheel installation and dependency vulnerabilities. Hash-pinned runtime/development lockfiles support reproducible installation; see the release guide to regenerate them.
+The default demo runs an actual MCP stdio producer, REST consumer and separate-key restoration with synthetic data in a temporary vault. It calls no external model. The CI workflow targets Python 3.11/3.12 on Ubuntu/macOS, lint, corpus, demo, wheel installation and dependency vulnerabilities. Hash-pinned runtime/development lockfiles support reproducible installation; see the release guide to regenerate them.
 
-To test an actual provider, choose `openai`, `deepseek`, `kimi`, `anthropic` or `gemini`, supply a model available to your account and explicitly enable the live contract:
+For authorized live verification, use a fresh installed wheel and choose one command in a private terminal. The script checks model access with a privately prompted provider API key. Never enter an application session token or RelayVault server key.
 
 ```bash
-export RELAYVAULT_LIVE_PROVIDER=deepseek
-export RELAYVAULT_LIVE_MODEL='your-supported-tool-calling-model'
-export RELAYVAULT_LIVE_API_KEY="$DEEPSEEK_API_KEY"
-RELAYVAULT_DEMO_LIVE=1 python demo_multi_model.py
-# Or run the opt-in pytest contract:
-RELAYVAULT_LIVE_TESTS=1 pytest -v -m live
+python -I scripts/provider_smoke.py openai gpt-5.4-mini
+python -I scripts/provider_smoke.py anthropic claude-haiku-5-5
+python -I scripts/provider_smoke.py deepseek deepseek-flash
 ```
 
-This sends synthetic scrubbed data to the chosen provider and may incur charges. The runner sends real tool definitions, requires a checkout call, validates its workspace/name/arguments, dispatches through REST, returns the tool result and checks all expected tokens before local restoration. It fails if tokens are missing, changed or invented. The normal test suite uses a local simulated provider for wire-format tests and explicitly skips the live contract. Passing local tests is not proof of live provider interoperability or user adoption.
+This sends synthetic scrubbed data to the chosen provider and may incur charges. The runner sends real tool definitions, requires a checkout call, validates its workspace/name/arguments, dispatches through REST, returns the tool result and checks all expected tokens before local restoration. The candidate requires a byte-exact echo of the synthetic artifact, including token order and whitespace. The normal test suite uses a local simulated provider for wire-format tests and explicitly skips the live contract. Passing local tests is not proof of live provider interoperability or user adoption.

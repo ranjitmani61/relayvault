@@ -1,23 +1,26 @@
-from typing import Any, Dict, List, Optional
+import sqlite3
+from typing import Any, Dict, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Security, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
 
+from relayvault import __version__
 from relayvault.access import Principal, authenticate, verify_rehydration_key
-from relayvault.engine import IntegrityError, RelayVaultEngine
+from relayvault.contracts import CheckoutHandoffRequest, CommitCheckpointRequest, RehydrateRequest
+from relayvault.engine import HeadConflict, IntegrityError, RelayVaultEngine
+
+from .strict_json import BodyLimit
 
 app = FastAPI(
     title="RelayVault Task Checkpoints & Pattern Redaction API",
-    version="0.2.0",
-    description=(
-        "Git-like task state checkpointing and reversible local PII/secret vault for seamless handoffs "
-        "across OpenAI (ChatGPT), Anthropic (Claude), Google (Gemini), xAI (Grok), DeepSeek, and Moonshot (Kimi)."
-    ),
+    version=__version__,
+    description="Local task continuity with reversible pattern redaction. Source claims are untrusted.",
 )
 
+
+app.add_middleware(BodyLimit)
 security = HTTPBearer(auto_error=True)
 engine = RelayVaultEngine()
 
@@ -57,51 +60,21 @@ async def integrity_error(request, exc):
     )
 
 
-class StrictRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
+@app.exception_handler(HeadConflict)
+async def conflict(request, exc):
+    return JSONResponse(status_code=409, content={"code": "head_conflict", "detail": str(exc)})
 
 
-class CommitCheckpointRequest(StrictRequest):
-    workspace_id: str = Field(..., description="Unique project or repo identifier, e.g. 'payments-service'")
-    source_model: str = Field(
-        ..., description="Model creating the checkpoint, e.g. 'claude-opus-4.7' or 'gpt-5.5'"
-    )
-    objective: str = Field(..., description="Core task objective and exact problem statement")
-    locked_decisions: List[str] = Field(
-        default_factory=list, description="Architectural choices already decided"
-    )
-    failed_approaches: List[str] = Field(default_factory=list, description="Approaches tried and rejected")
-    artifacts: Dict[str, str] = Field(
-        default_factory=dict, description="Map of filename/label to code or spec snippet"
-    )
-    next_steps: List[str] = Field(
-        default_factory=list, description="Ordered list of immediate tasks for the next model"
-    )
-    branch: str = Field(default="main", description="Task branch name")
-    parent_hash: Optional[str] = Field(default=None, description="Optional parent checkpoint commit hash")
-
-
-class CheckoutHandoffRequest(StrictRequest):
-    workspace_id: str = Field(..., description="Workspace identifier")
-    branch: str = Field(default="main", description="Branch name")
-    commit_hash: Optional[str] = Field(
-        default=None, description="Specific commit hash, or None for branch HEAD"
-    )
-    target_model: Optional[str] = Field(
-        default=None, description="Model receiving the handoff, e.g. 'deepseek-v4' or 'gemini-3.1-pro'"
-    )
-
-
-class RehydrateRequest(StrictRequest):
-    workspace_id: str = Field(..., description="Workspace identifier")
-    text_with_vault_tokens: str = Field(
-        ..., description="Text or code containing RV_VAULT placeholder tokens"
+@app.exception_handler(sqlite3.Error)
+async def storage_error(request, exc):
+    return JSONResponse(
+        status_code=503, content={"detail": "Vault database unavailable. Inspect locally before retrying."}
     )
 
 
 @app.get("/health")
 def health_check() -> Dict[str, str]:
-    return {"status": "ok", "service": "relayvault", "version": "0.2.0"}
+    return {"status": "ok", "service": "relayvault", "version": __version__}
 
 
 @app.post("/v1/checkpoints/commit", dependencies=[Depends(verify_api_key)])
@@ -109,17 +82,7 @@ def api_commit_checkpoint(
     req: CommitCheckpointRequest, principal: Principal = Depends(verify_api_key)
 ) -> Dict[str, Any]:
     principal.authorize(req.workspace_id, "write")
-    return engine.commit_checkpoint(
-        workspace_id=req.workspace_id,
-        source_model=req.source_model,
-        objective=req.objective,
-        locked_decisions=req.locked_decisions,
-        failed_approaches=req.failed_approaches,
-        artifacts=req.artifacts,
-        next_steps=req.next_steps,
-        branch=req.branch,
-        parent_hash=req.parent_hash,
-    )
+    return engine.commit_checkpoint(**req.model_dump())
 
 
 @app.post("/v1/checkpoints/checkout", dependencies=[Depends(verify_api_key)])
@@ -127,12 +90,7 @@ def api_checkout_handoff(
     req: CheckoutHandoffRequest, principal: Principal = Depends(verify_api_key)
 ) -> Dict[str, Any]:
     principal.authorize(req.workspace_id, "read")
-    res = engine.checkout_handoff(
-        workspace_id=req.workspace_id,
-        branch=req.branch,
-        commit_hash=req.commit_hash,
-        target_model=req.target_model,
-    )
+    res = engine.checkout_handoff(**req.model_dump())
     if not res:
         raise HTTPException(status_code=404, detail="Checkpoint not found")
     return res

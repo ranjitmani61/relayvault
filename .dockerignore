@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!LICENSE
+!README.md
+!pyproject.toml
+!requirements.lock
+!requirements-dev.lock
+!relayvault/*.py

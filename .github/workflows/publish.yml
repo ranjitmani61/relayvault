@@ -31,18 +31,26 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
-          pytest -v
+          python -m pytest -v -m 'not live'
+          python scripts/redaction_report.py
+          python demo_multi_model.py
           pip-audit --require-hashes -r requirements.lock
           pip-audit --require-hashes -r requirements-dev.lock
       - name: Build sdist and wheel
         run: |
           rm -rf dist/
           python -m build --no-isolation
+          python scripts/check_dist.py dist
           sha256sum dist/*
       - name: Smoke-test installed wheel
         run: |
           python -m pip install --force-reinstall --no-deps dist/*.whl
+          python -m pip check
+          python -I scripts/release_holdout.py
+          python -I scripts/release_holdout.py --reserve
           python -I scripts/wheel_smoke.py
+          python -I scripts/rest_smoke.py
+          python -I scripts/continuity_demo.py
       - name: Upload distribution artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:

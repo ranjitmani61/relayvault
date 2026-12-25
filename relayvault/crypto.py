@@ -10,6 +10,8 @@ from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
+from relayvault.files import sync_directory
+
 DEFAULT_SALT = b"rv-local-default-salt-2026"
 
 
@@ -48,18 +50,21 @@ def load_master(home: Path, *, create: bool) -> bytes:
                 os.fsync(handle.fileno())
             try:
                 os.link(name, key_path)
+                sync_directory(home)
             except FileExistsError:
                 pass
         finally:
             os.unlink(name)
     private_path(key_path)
     # O_NOFOLLOW also protects the final component against substitution after lstat.
-    fd = os.open(key_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(key_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as handle:
         info = os.fstat(handle.fileno())
         if os.name == "posix" and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077):
             raise RuntimeError("Unsafe master.key permissions")
-        master = handle.read()
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("Invalid master.key file type")
+        master = handle.read(33)
     if len(master) != 32:
         raise ValueError("Invalid RelayVault master key")
     return master

@@ -29,3 +29,9 @@ master.key
 .ruff_cache/
 .coverage
 htmlcov/
+.relayvault/
+.relayvault-maintenance-*/
+.relayvault-write-*
+.master-key-*
+vault-config.json
+migration-map.json

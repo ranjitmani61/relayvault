@@ -35,16 +35,24 @@ jobs:
           ruff check .
           ruff format --check .
       - name: Run integration and security tests
-        run: pytest -v
+        run: python -m pytest -v -m 'not live'
       - name: Measure synthetic detector corpus
-        run: python scripts/redaction_report.py
+        run: |
+          python scripts/redaction_report.py
+          python scripts/detection_eval.py
       - name: Run MCP to REST handoff demo
         run: python demo_multi_model.py
       - name: Build and verify installed wheel
         run: |
           python -m build --no-isolation
+          python scripts/check_dist.py dist
           python -m pip install --force-reinstall --no-deps dist/*.whl
+          python -m pip check
+          python -I scripts/release_holdout.py
+          python -I scripts/release_holdout.py --reserve
           python -I scripts/wheel_smoke.py
+          python -I scripts/rest_smoke.py
+          python -I scripts/continuity_demo.py
 
   audit:
     runs-on: ubuntu-latest
@@ -70,3 +78,5 @@ jobs:
         run: docker build -t relayvault-ci .
       - name: Verify container authentication and storage
         run: python scripts/docker_smoke.py
+      - name: Verify Linux identity boundaries and offline recovery
+        run: python scripts/isolation_smoke.py

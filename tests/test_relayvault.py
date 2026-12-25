@@ -391,10 +391,7 @@ async def test_rest_proxied_loopback_requires_rehydration_key(vault, monkeypatch
 
 @pytest.mark.asyncio
 async def test_mcp_stdio_protocol(tmp_path):
-    env = os.environ.copy()
-    env.pop("RELAYVAULT_ALLOW_AGENT_REHYDRATE", None)
-    env.pop("RELAYVAULT_WORKSPACES", None)
-    env["RELAYVAULT_HOME"] = str(tmp_path / "mcp-home")
+    env = {"RELAYVAULT_HOME": str(tmp_path / "mcp-home")}
     params = StdioServerParameters(
         command=sys.executable, args=["-m", "relayvault.mcp_server", "--transport", "stdio"], env=env
     )
@@ -443,10 +440,7 @@ async def test_mcp_stdio_protocol(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("opt_in", ["environment", "module_flag", "cli_flag", "entrypoint_flag"])
 async def test_mcp_explicit_rehydration_opt_in(tmp_path, opt_in):
-    env = os.environ.copy()
-    env.pop("RELAYVAULT_ALLOW_AGENT_REHYDRATE", None)
-    env.pop("RELAYVAULT_WORKSPACES", None)
-    env["RELAYVAULT_HOME"] = str(tmp_path / "mcp-opt-in-home")
+    env = {"RELAYVAULT_HOME": str(tmp_path / "mcp-opt-in-home")}
     if opt_in == "environment":
         env["RELAYVAULT_ALLOW_AGENT_REHYDRATE"] = "1"
     if opt_in == "cli_flag":
@@ -502,14 +496,16 @@ def test_cli_rehydrate_file_and_log(vault, tmp_path):
     token = vault.checkout_handoff("test-workspace")["objective"]
     target = tmp_path / "config.py"
     target.write_text(f"API_KEY = '{token}'\n")
+    output = tmp_path / "restored"
     executable = str(Path(sys.executable).parent / "relayvault")
     subprocess.run(
-        [executable, "rehydrate-file", "--workspace", "test-workspace", "--file", str(target), "--in-place"],
+        [executable, "rehydrate-file", "--workspace", "test-workspace", "--file", target, "--output", output],
         check=True,
         capture_output=True,
         text=True,
     )
-    assert target.read_text() == f"API_KEY = '{secret}'\n"
+    assert output.read_text() == f"API_KEY = '{secret}'\n"
+    assert token in target.read_text()
     result = subprocess.run(
         [executable, "log", "--workspace", "test-workspace"], check=True, capture_output=True, text=True
     )
@@ -527,20 +523,28 @@ def test_cli_dehydrate_rehydrate_preserves_original_bytes(vault, tmp_path):
     output = subprocess.run([executable, "dehydrate-file", *base], check=True, capture_output=True).stdout
     assert secret not in output and b"<RV_VAULT:STRIPE_KEY:" in output
     assert target.read_bytes() == original
-    subprocess.run([executable, "dehydrate-file", *base, "--in-place"], check=True, capture_output=True)
-    assert target.read_bytes() == output
+    masked, restored = tmp_path / "masked", tmp_path / "restored"
+    subprocess.run([executable, "dehydrate-file", *base, "--output", masked], check=True, capture_output=True)
+    assert masked.read_bytes() == output and target.read_bytes() == original
+    base = ["--workspace", "test-workspace", "--file", str(masked)]
     restored_stdout = subprocess.run(
         [executable, "rehydrate-file", *base], check=True, capture_output=True
     ).stdout
-    assert restored_stdout == original and target.read_bytes() == output
-    subprocess.run([executable, "rehydrate-file", *base, "--in-place"], check=True, capture_output=True)
-    assert target.read_bytes() == original
+    assert restored_stdout == original and masked.read_bytes() == output
+    subprocess.run(
+        [executable, "rehydrate-file", *base, "--output", restored], check=True, capture_output=True
+    )
+    assert restored.read_bytes() == original and masked.read_bytes() == output
+    assert restored.stat().st_mode & 0o777 == masked.stat().st_mode & 0o777 == 0o600
 
 
 def test_manifest_and_demo(tmp_path):
     manifest = json.loads((ROOT / "server.json").read_text())
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert manifest["version"] == project["project"]["version"] == "0.2.0"
+    from relayvault import __version__
+
+    assert manifest["version"] == "0.2.0"  # Keep pointing at the verified public release.
+    assert project["project"]["version"] == __version__
     assert "mcp-name: io.github.ranjitmani61/relayvault" in (ROOT / "README.md").read_text()
     schema_url = "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
     assert manifest["$schema"] == schema_url
@@ -555,10 +559,7 @@ def test_manifest_and_demo(tmp_path):
     assert package["runtimeHint"] == "uvx"
     assert package["packageArguments"] == [{"type": "positional", "value": "serve-mcp"}]
     assert package["transport"] == {"type": "stdio"}
-    env = os.environ.copy()
-    env["RELAYVAULT_HOME"] = str(tmp_path / "demo-home")
-    env.pop("RELAYVAULT_DEMO_LIVE", None)
-    env.pop("RELAYVAULT_REHYDRATE_KEY", None)
+    env = {"HOME": str(tmp_path), "PATH": os.defpath, "RELAYVAULT_HOME": str(tmp_path / "demo-home")}
     result = subprocess.run(
         [sys.executable, str(ROOT / "demo_multi_model.py")],
         cwd=ROOT,

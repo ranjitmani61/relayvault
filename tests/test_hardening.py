@@ -235,7 +235,7 @@ def test_mcp_commit_checkpoint_review_required_error_does_not_leak(tmp_path):
     ambiguous_path = "/Users/alice/rv-cal-alpha/s2-claude-recv/worker.py"
 
     async def exercise():
-        env = dict(os.environ, RELAYVAULT_HOME=str(home))
+        env = {"RELAYVAULT_HOME": str(home)}
         params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "relayvault.mcp_server", "--transport", "stdio"],
@@ -432,8 +432,9 @@ def test_cli_unresolved_tokens_fail_without_writing(vault, tmp_path, text):
         "--file",
         str(target),
     ]
-    result = subprocess.run(args + ["--in-place"], capture_output=True)
-    assert result.returncode != 0 and target.read_text() == text
+    output = tmp_path / "restored"
+    result = subprocess.run(args + ["--output", output], capture_output=True)
+    assert result.returncode != 0 and target.read_text() == text and not output.exists()
     result = subprocess.run(args, capture_output=True)
     assert result.returncode != 0 and result.stdout == b""
     result = subprocess.run(args + ["--allow-partial"], capture_output=True)
@@ -639,7 +640,7 @@ async def http_server(tmp_path, transport):
         )
     )
     path.chmod(0o600)
-    env = dict(os.environ, RELAYVAULT_HOME=str(tmp_path / "http-home"), RELAYVAULT_AUTH_FILE=str(path))
+    env = {"RELAYVAULT_HOME": str(tmp_path / "http-home"), "RELAYVAULT_AUTH_FILE": str(path)}
     process = subprocess.Popen(
         [sys.executable, "-m", "relayvault.mcp_server", "--transport", transport, "--port", str(port)],
         env=env,
@@ -781,7 +782,7 @@ def test_custom_salt_backup_is_self_contained(tmp_path, monkeypatch):
 @pytest.mark.parametrize("transport", ["sse", "streamable-http"])
 @pytest.mark.parametrize("configuration", ["no-auth", "no-grants", "rehydrate-opt-in"])
 def test_http_mcp_refuses_unsafe_startup(tmp_path, transport, configuration):
-    env = dict(os.environ, RELAYVAULT_HOME=str(tmp_path / "refused-server"))
+    env = {"RELAYVAULT_HOME": str(tmp_path / "refused-server")}
     if configuration != "no-auth":
         env["RELAYVAULT_API_KEY"] = "test-key"
     if configuration == "rehydrate-opt-in":
